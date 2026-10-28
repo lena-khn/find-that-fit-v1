@@ -1,0 +1,13 @@
+:root {
+  --font-display: 'SFProRounded-Regular', 'SF Pro Rounded', sans-serif;
+  --font-mono:
+    ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, Liberation Mono, Courier New, monospace;
+  --font-rounded: 'SFProRounded-Regular', 'SF Pro Rounded', ui-rounded, sans-serif;
+  --font-serif: 'SFProRounded-Regular', 'SF Pro Rounded', sans-serif;
+}
+
+html,
+body,
+#root {
+  font-family: 'SFProRounded-Regular', 'SF Pro Rounded', sans-serif;
+}

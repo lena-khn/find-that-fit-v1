@@ -1,0 +1,20 @@
+---
+description: Keep a clear gap around pinned headers, buttons, and the tab bar
+globs: src/**/*.tsx
+alwaysApply: false
+---
+
+# Pinned screen gaps
+
+Fixed headers, search bars, bottom buttons, and the tab bar keep a clear gap from the screen edge and from scrolling content.
+
+Use `pinnedTop`, `pinnedBottom`, and `CONTENT_GAP` from `src/lib/screen-gap.ts`.
+
+- A control pinned to the bottom sits at `pinnedBottom(scale, insets.bottom)`, which is the safe area plus 16.
+- A header sits at `pinnedTop(scale, insets.top)`.
+- The 16px content gap has to stay while the user scrolls. Put it on the fixed piece. Padding inside `contentContainerStyle` scrolls away with the content.
+  - A fixed header, title, or search bar above a list uses `marginBottom` or `paddingBottom` of at least `s(CONTENT_GAP)`.
+  - A sticky button row below a list uses `paddingTop` of at least `s(CONTENT_GAP)`.
+  - A bar that overlays the list, such as the tab bar or an absolute footer, needs `contentContainerStyle.paddingBottom` equal to the bar height plus `pinnedBottom` plus `s(CONTENT_GAP)`.
+- When a list already had that space as the first item’s top margin, move it onto the fixed header so the resting layout stays the same.
+- Do not use `Math.max(gap, inset)` for a pinned control. That drops the gap when the safe area is larger.
