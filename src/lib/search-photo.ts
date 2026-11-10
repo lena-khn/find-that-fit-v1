@@ -4,7 +4,9 @@ import { router } from 'expo-router';
 import { Image as RNImage, Platform } from 'react-native';
 import { useSyncExternalStore } from 'react';
 
+import { prepareWorkingPhoto } from '@/lib/adjust-photo';
 import { readableImageUri } from '@/lib/local-image';
+import { logPhotoStage } from '@/lib/photo-edit';
 
 export type LibraryPhoto = {
   id: string;
@@ -30,9 +32,15 @@ function subscribe(listener: () => void) {
   return () => listeners.delete(listener);
 }
 
+function revokeBlob(uri: string | null) {
+  if (!uri || !uri.startsWith('blob:') || typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return;
+  URL.revokeObjectURL(uri);
+}
+
 export function setSearchPhoto(uri: string | null) {
   const next = uri ? readableImageUri(uri) : null;
   if (next === searchPhoto) return;
+  revokeBlob(searchPhoto);
   searchPhoto = next;
   emit();
 }
@@ -157,8 +165,17 @@ export async function adoptSearchPhoto(uri: string, base64?: string | null) {
     }
   }
   if (!stable) return null;
-  setSearchPhoto(stable);
-  return stable;
+  const prepared = await prepareWorkingPhoto(stable);
+  const next = prepared?.uri || stable;
+  logPhotoStage('adopt', {
+    width: prepared?.width ?? 0,
+    height: prepared?.height ?? 0,
+    orientation: prepared ? 1 : 'unchanged',
+    uri: next,
+  });
+  if (prepared && stable.startsWith('blob:') && stable !== next) revokeBlob(stable);
+  setSearchPhoto(next);
+  return next;
 }
 
 export function openAdjustPhoto() {

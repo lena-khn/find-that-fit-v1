@@ -10,11 +10,16 @@ import { palette } from '@/constants/colors';
 import { sf } from '@/constants/fonts';
 import { usePhoneFrame } from '@/hooks/use-phone-frame';
 import { pinnedBottom } from '@/lib/screen-gap';
-import { inTab, MATCHES } from '@/lib/matches';
 import { goBack } from '@/lib/navigation';
 import { isOnline } from '@/lib/network';
+import { getDetections, getSelectedItem } from '@/lib/pipeline-session';
+import { searchProducts } from '@/lib/pipeline-service';
+import { getProfile } from '@/lib/profile';
+import { recordSearch } from '@/lib/recent-searches';
+import { requestSearchLimit } from '@/lib/search-limit';
+import { noteSuccessfulSearch } from '@/lib/search-quota';
+import { getSearchPhoto } from '@/lib/search-photo';
 
-const WAIT_MS = 2400;
 const STROKE = '#CACACA';
 
 const ITEM_LABEL = {
@@ -34,18 +39,45 @@ export default function FindingMatchesScreen() {
 
   useEffect(() => {
     const ellipsis = setInterval(() => setDots((count) => (count % 3) + 1), 420);
-    const timer = setTimeout(() => {
-      const params = { item: itemId, name: itemName };
-      if (!isOnline()) {
+    let stopped = false;
+    const params = { item: itemId, name: itemName };
+    const selected = getSelectedItem();
+    const match = selected && selected.id === itemId ? selected : getDetections().find((item) => item.id === itemId);
+    void searchProducts(match?.image || getSearchPhoto() || '', {
+      label: match?.label || itemName,
+      bbox: match?.bbox,
+      attributes: match?.attributes,
+      embedding: match?.embedding,
+      part: match?.part,
+    }).then((result) => {
+      if (stopped) return;
+      if (!isOnline() || (result.ok === false && result.reason === 'offline')) {
         router.replace({ pathname: '/offline', params });
         return;
       }
-      const exact = MATCHES.some((match) => inTab(match, 'exact'));
-      router.replace(exact ? { pathname: '/results', params } : '/no-matches');
-    }, WAIT_MS);
+      if (!result.ok && result.reason === 'limit') {
+        requestSearchLimit();
+        router.replace('/home');
+        return;
+      }
+      if (!result.ok || result.products.length === 0) {
+        router.replace('/no-matches');
+        return;
+      }
+      if (result.source === 'live') {
+        recordSearch({
+          title: itemName,
+          count: result.products.length,
+          kind: 'upload',
+          photoUri: getSearchPhoto() || undefined,
+        });
+        noteSuccessfulSearch(getProfile().plan);
+      }
+      router.replace({ pathname: '/results', params });
+    });
     return () => {
+      stopped = true;
       clearInterval(ellipsis);
-      clearTimeout(timer);
     };
   }, [itemId, itemName]);
 
@@ -80,7 +112,9 @@ export default function FindingMatchesScreen() {
           </Text>
           <Text style={[styles.subtitle, { fontSize: s(13), lineHeight: s(18), marginTop: s(8) }]}>
             {t('analyze.searching', {
-              item: t(ITEM_LABEL[itemName as keyof typeof ITEM_LABEL] ?? 'analyze.knit'),
+              item: ITEM_LABEL[itemName as keyof typeof ITEM_LABEL]
+                ? t(ITEM_LABEL[itemName as keyof typeof ITEM_LABEL])
+                : itemName,
             })}
           </Text>
         </View>

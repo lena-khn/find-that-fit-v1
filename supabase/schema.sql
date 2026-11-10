@@ -199,6 +199,39 @@ create trigger collections_limit
   for each row execute function public.enforce_collection_limit();
 
 -- ---------------------------------------------------------------------------
+-- free plan: 5 searches per UTC day. Pro is not limited.
+-- The count is today's search_history rows. A failed detection does not insert one.
+-- ---------------------------------------------------------------------------
+
+create or replace function public.enforce_search_limit()
+returns trigger
+language plpgsql
+as $$
+declare
+  current_plan text;
+  total integer;
+begin
+  select plan into current_plan from public.profiles where id = new.user_id;
+  if current_plan = 'pro' then
+    return new;
+  end if;
+  select count(*) into total
+    from public.search_history
+    where user_id = new.user_id
+      and created_at >= date_trunc('day', timezone('utc', now()));
+  if total >= 5 then
+    raise exception 'search_limit';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists search_history_limit on public.search_history;
+create trigger search_history_limit
+  before insert on public.search_history
+  for each row execute function public.enforce_search_limit();
+
+-- ---------------------------------------------------------------------------
 -- row level security
 -- ---------------------------------------------------------------------------
 

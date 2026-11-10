@@ -16,6 +16,7 @@ import { hasSession, hydrateSession } from '@/lib/auth';
 import { hydrateProfile } from '@/lib/profile';
 import { hydrateIntro } from '@/lib/intro';
 import { hydrateRecentSearches } from '@/lib/recent-searches';
+import { refreshSearchAllowance } from '@/lib/pipeline-service';
 import { hydrateSearchQuota } from '@/lib/search-quota';
 import { isSupabaseConfigured } from '@/lib/supabase';
 
@@ -36,7 +37,10 @@ export default function RootLayout() {
     void (async () => {
       await Promise.all([hydrateProfile(), hydrateSearchQuota(), hydrateIntro(), hydrateRecentSearches()]);
       await hydrateSession();
-      if (isSupabaseConfigured() && hasSession()) await pullAccount();
+      if (isSupabaseConfigured() && hasSession()) {
+        await pullAccount();
+        await refreshSearchAllowance();
+      }
       setReady(true);
     })();
   }, []);

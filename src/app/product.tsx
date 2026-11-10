@@ -17,7 +17,7 @@ import { CONTENT_GAP, pinnedBottom } from '@/lib/screen-gap';
 import { goBack } from '@/lib/navigation';
 import { unsaveItem } from '@/lib/collections';
 import { useItemNote } from '@/lib/item-notes';
-import { formatPrice } from '@/lib/matches';
+import { formatMoney, formatPrice } from '@/lib/matches';
 import { androidPillText } from '@/lib/pill-text';
 import { productDetail, type ProductOffer } from '@/lib/product-detail';
 import { useProfile } from '@/lib/profile';
@@ -32,6 +32,10 @@ const SEE_MORE = '#A3A3A3';
 const LINE = '#E4E4E4';
 const HAIRLINE = '#EAEAEA';
 const SLIDES = 3;
+
+function money(amount: number, currency?: string) {
+  return currency ? formatMoney(amount, currency) : formatPrice(amount);
+}
 
 const bannerFill = Platform.select({
   web: {
@@ -67,6 +71,8 @@ export default function ProductScreen() {
   const free = useProfile().plan === 'Free';
   const alertOn = useAlertOn(detail.id);
   const offers = free ? detail.offers.slice(0, 3) : detail.offers;
+  const photos = (detail.images ?? []).filter((url) => url.startsWith('http')).slice(0, SLIDES);
+  const slideCount = photos.length > 0 ? photos.length : SLIDES;
   const pageScroll = useRef<ScrollView>(null);
   const carousel = useRef<ScrollView>(null);
   const [page, setPage] = useState(0);
@@ -90,14 +96,14 @@ export default function ProductScreen() {
   }, [detail.id]);
 
   const go = (next: number) => {
-    const clamped = Math.max(0, Math.min(SLIDES - 1, next));
+    const clamped = Math.max(0, Math.min(slideCount - 1, next));
     carousel.current?.scrollTo({ x: clamped * column, animated: true });
     setPage(clamped);
   };
 
   const onCarouselEnd = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const next = Math.round(event.nativeEvent.contentOffset.x / Math.max(column, 1));
-    setPage(Math.max(0, Math.min(SLIDES - 1, next)));
+    setPage(Math.max(0, Math.min(slideCount - 1, next)));
   };
 
   const back = () => {
@@ -139,8 +145,10 @@ export default function ProductScreen() {
               onMomentumScrollEnd={onCarouselEnd}
               onScrollEndDrag={onCarouselEnd}
               scrollEventThrottle={16}>
-              {Array.from({ length: SLIDES }, (_, index) => (
-                <View key={index} style={{ width: column, height: s(423), backgroundColor: PHOTO }} />
+              {Array.from({ length: slideCount }, (_, index) => (
+                <View key={index} style={{ width: column, height: s(423), backgroundColor: PHOTO }}>
+                  {photos[index] ? <Image source={{ uri: photos[index] }} contentFit="cover" style={StyleSheet.absoluteFill} /> : null}
+                </View>
               ))}
             </ScrollView>
             <Pressable
@@ -170,13 +178,13 @@ export default function ProductScreen() {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t('product.next')}
-              disabled={page === SLIDES - 1}
+              disabled={page === slideCount - 1}
               onPress={() => go(page + 1)}
-              style={[styles.arrow, { right: s(8), opacity: page === SLIDES - 1 ? 0.28 : 1 }]}>
+              style={[styles.arrow, { right: s(8), opacity: page === slideCount - 1 ? 0.28 : 1 }]}>
               <Image source={CHEVRON} contentFit="contain" style={{ width: s(12), height: s(20) }} />
             </Pressable>
             <View pointerEvents="none" style={[styles.dots, { bottom: s(16), gap: 4 * scale }]}>
-              {Array.from({ length: SLIDES }, (_, index) => {
+              {Array.from({ length: slideCount }, (_, index) => {
                 const active = index === page;
                 const height = 5 * scale;
                 return (
@@ -212,9 +220,9 @@ export default function ProductScreen() {
             <Text style={[styles.store, { fontSize: s(14), lineHeight: s(18), marginTop: s(18) }]}>{detail.store}</Text>
             <Text style={[styles.name, { fontSize: s(18), lineHeight: s(23), marginTop: s(6) }]}>{detail.name}</Text>
             <View style={{ flexDirection: 'row', alignItems: 'flex-end', flexWrap: 'wrap', marginTop: s(6) }}>
-              <Text style={[styles.price, { fontSize: s(26), lineHeight: s(32) }]}>{formatPrice(detail.price)}</Text>
+              <Text style={[styles.price, { fontSize: s(26), lineHeight: s(32) }]}>{money(detail.price, detail.currency)}</Text>
               <View style={{ marginLeft: s(8), marginBottom: s(Platform.OS === 'android' ? 7 : 4), flexShrink: 0, justifyContent: 'center' }}>
-                <Text style={[styles.was, { fontSize: s(15), lineHeight: s(20) }]}>{formatPrice(detail.compareAt)}</Text>
+                <Text style={[styles.was, { fontSize: s(15), lineHeight: s(20) }]}>{money(detail.compareAt, detail.currency)}</Text>
                 <View
                   pointerEvents="none"
                   style={[styles.strike, Platform.OS === 'android' ? { top: s(8) } : null]}
@@ -245,7 +253,7 @@ export default function ProductScreen() {
               overflow: 'hidden',
             }}>
             {free ? (
-              offers.map((offer, index) => <OfferRow key={offer.store} offer={offer} index={index} s={s} onPress={() => openLink(offer.store)} label={t('product.openStore', { store: offer.store })} lowestLabel={t('product.lowest')} />)
+              offers.map((offer, index) => <OfferRow key={`${offer.store}-${index}`} offer={offer} index={index} s={s} currency={detail.currency} onPress={() => openLink(offer.store)} label={t('product.openStore', { store: offer.store })} lowestLabel={t('product.lowest')} />)
             ) : (
               <ScrollView
                 nestedScrollEnabled
@@ -253,7 +261,7 @@ export default function ProductScreen() {
                 showsVerticalScrollIndicator={offers.length > 7}
                 style={{ maxHeight: s(46) * 7 }}>
                 {offers.map((offer, index) => (
-                  <OfferRow key={offer.store} offer={offer} index={index} s={s} onPress={() => openLink(offer.store)} label={t('product.openStore', { store: offer.store })} lowestLabel={t('product.lowest')} />
+                  <OfferRow key={`${offer.store}-${index}`} offer={offer} index={index} s={s} currency={detail.currency} onPress={() => openLink(offer.store)} label={t('product.openStore', { store: offer.store })} lowestLabel={t('product.lowest')} />
                 ))}
               </ScrollView>
             )}
@@ -359,14 +367,14 @@ export default function ProductScreen() {
               <Pressable
                 key={item.id}
                 accessibilityRole="button"
-                accessibilityLabel={`${item.name}, ${formatPrice(item.price)}`}
+                accessibilityLabel={`${item.name}, ${money(item.price, item.currency)}`}
                 onPress={() => router.push({ pathname: '/product', params: { id: item.id } })}
                 style={{ width: s(139) }}>
                 <View style={{ height: s(150), borderRadius: s(22), backgroundColor: PHOTO }} />
                 <Text style={[styles.altName, { fontSize: s(12), lineHeight: s(16), marginTop: s(8) }]} numberOfLines={2}>
                   {item.name}
                 </Text>
-                <Text style={[styles.altPrice, { fontSize: s(13), lineHeight: s(17), marginTop: s(2) }]}>{formatPrice(item.price)}</Text>
+                <Text style={[styles.altPrice, { fontSize: s(13), lineHeight: s(17), marginTop: s(2) }]}>{money(item.price, item.currency)}</Text>
               </Pressable>
             ))}
           </ScrollView>
@@ -440,7 +448,7 @@ export default function ProductScreen() {
               paddingHorizontal: s(16),
             }}>
             <Text style={[styles.buyLabel, { fontSize: s(16), lineHeight: s(20) }]} numberOfLines={1}>
-              {t('product.buy', { store: detail.store, price: formatPrice(detail.price) })}
+              {t('product.buy', { store: detail.store, price: money(detail.price, detail.currency) })}
             </Text>
             <Image source={EXTERNAL} contentFit="contain" tintColor={palette.white} style={{ width: s(14), height: s(14) }} />
           </Pressable>
@@ -508,6 +516,7 @@ function OfferRow({
   onPress,
   label,
   lowestLabel,
+  currency,
 }: {
   offer: ProductOffer;
   index: number;
@@ -515,6 +524,7 @@ function OfferRow({
   onPress: () => void;
   label: string;
   lowestLabel: string;
+  currency?: string;
 }) {
   return (
     <Pressable
@@ -535,7 +545,7 @@ function OfferRow({
         {offer.store}
         {offer.lowest ? <Text style={{ color: GREEN }}> {lowestLabel}</Text> : null}
       </Text>
-      <Text style={[styles.rowPrice, { fontSize: s(14), lineHeight: s(18) }]}>{formatPrice(offer.price)}</Text>
+      <Text style={[styles.rowPrice, { fontSize: s(14), lineHeight: s(18) }]}>{money(offer.price, currency)}</Text>
       <Image source={EXTERNAL} contentFit="contain" style={{ width: s(13), height: s(13) }} />
     </Pressable>
   );

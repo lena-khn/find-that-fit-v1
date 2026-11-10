@@ -1,0 +1,12 @@
+{
+  "name": "findthatfit-photos",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "sharp": "^0.34.4"
+  }
+}

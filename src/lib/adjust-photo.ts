@@ -1,8 +1,11 @@
 import { Buffer } from 'buffer';
 import { EncodingType, File, Paths } from 'expo-file-system';
+import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 
 import { decode as decodeJpeg, encode as encodeJpeg } from '@/lib/jpeg-codec';
+import { quarterFromExif } from '@/lib/adjust-tools';
 import { readableImageUri } from '@/lib/local-image';
+import { logPhotoStage } from '@/lib/photo-edit';
 
 export type CropRect = { x: number; y: number; w: number; h: number };
 export type RatioId = 'free' | '4:5' | '1:1' | '9:16';
@@ -167,7 +170,8 @@ export function cropInImage(
 export type EditedPhoto = { uri: string; width: number; height: number };
 type Rgba = { data: Uint8Array; width: number; height: number };
 
-const MAX_EDGE = 1800;
+const MAX_EDGE = 2048;
+const ENHANCE_TIMEOUT_MS = 10000;
 let fileSeq = 0;
 
 function cacheFile(label: string) {
@@ -252,6 +256,12 @@ async function readJpegBytes(uri: string) {
       last = error;
     }
   }
+  try {
+    const response = await fetch(uri);
+    if (response.ok) return new Uint8Array(await response.arrayBuffer());
+  } catch (error) {
+    last = error;
+  }
   throw last instanceof Error ? last : new Error('Could not read the photo');
 }
 
@@ -333,10 +343,10 @@ function bakeOrientation(image: Rgba, orientation: number): Rgba {
   return image;
 }
 
-function fitPixels(image: Rgba): Rgba {
+function fitPixels(image: Rgba, maxEdge = MAX_EDGE): Rgba {
   const edge = Math.max(image.width, image.height);
-  if (edge <= MAX_EDGE) return image;
-  const scale = MAX_EDGE / edge;
+  if (edge <= maxEdge) return image;
+  const scale = maxEdge / edge;
   const width = Math.max(1, Math.round(image.width * scale));
   const height = Math.max(1, Math.round(image.height * scale));
   const data = new Uint8Array(width * height * 4);
@@ -365,11 +375,59 @@ async function savePixels(image: Rgba): Promise<EditedPhoto> {
   return { uri: readableImageUri(dest.uri), width: image.width, height: image.height };
 }
 
-/** Save a JPEG whose pixels match the preview, including camera orientation. */
-export async function prepareWorkingPhoto(uri: string): Promise<EditedPhoto | null> {
+/** Native load applies the camera EXIF orientation, then saves pixels that are already upright. */
+async function orientNative(uri: string): Promise<EditedPhoto | null> {
   try {
-    return await savePixels(await loadPixels(uri));
-  } catch {
+    const context = ImageManipulator.manipulate(uri, { maxWidth: MAX_EDGE, maxHeight: MAX_EDGE });
+    const rendered = await context.renderAsync();
+    const saved = await rendered.saveAsync({ compress: 0.92, format: SaveFormat.JPEG });
+    logPhotoStage('orient-native', { width: saved.width, height: saved.height, orientation: 1 });
+    return { uri: readableImageUri(saved.uri), width: saved.width, height: saved.height };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn('[photo] native orient failed', message);
+    logPhotoStage('orient-native-failed', { message });
+    return null;
+  }
+}
+
+/** Quarter turns implied by a JPEG EXIF tag. 6 and 5 are 90° clockwise, 8 and 7 are 90° counter-clockwise. */
+export async function readDisplayQuarter(uri: string): Promise<number> {
+  try {
+    const bytes = await readJpegBytes(uri);
+    return quarterFromExif(jpegOrientation(bytes));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn('[photo] exif read failed', message);
+    return 0;
+  }
+}
+
+/** Orient once, strip the EXIF tag, and cap the long side at 2048. */
+export async function prepareWorkingPhoto(uri: string): Promise<EditedPhoto | null> {
+  const native = await orientNative(uri);
+  if (native) return native;
+  try {
+    const bytes = await readJpegBytes(uri);
+    const orientation = jpegOrientation(bytes);
+    const decoded = decodeJpeg(bytes, { useTArray: true, formatAsRGBA: true, tolerantDecoding: true });
+    logPhotoStage('orient-load', {
+      orientation,
+      width: decoded.width,
+      height: decoded.height,
+      rotation_deg: 0,
+      flip_h: false,
+      enhance: false,
+    });
+    const upright = fitPixels(
+      bakeOrientation({ data: decoded.data, width: decoded.width, height: decoded.height }, orientation),
+    );
+    logPhotoStage('orient-stripped', { orientation: 1, width: upright.width, height: upright.height });
+    return await savePixels(upright);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn('[photo] prepare failed', message);
+    logPhotoStage('prepare-failed', { message });
     return null;
   }
 }
@@ -407,10 +465,19 @@ function clampByte(value: number) {
   return value < 0 ? 0 : value > 255 ? 255 : value;
 }
 
-function enhancePixels(data: Uint8Array, width: number, height: number) {
+/**
+ * Clarity pass from the original pixels. Detail comes back, midtones lift a little,
+ * and saturation stays within +8%. Shadows are not pushed darker.
+ */
+async function enhancePreview(image: Rgba, expired: () => boolean) {
+  const { data, width, height } = image;
   const source = data.slice();
   const stride = width * 4;
   for (let y = 0; y < height; y += 1) {
+    if ((y & 31) === 0) {
+      if (expired()) return;
+      await Promise.resolve();
+    }
     const row = y * stride;
     const above = (y > 0 ? y - 1 : y) * stride;
     const below = (y + 1 < height ? y + 1 : y) * stride;
@@ -420,27 +487,123 @@ function enhancePixels(data: Uint8Array, width: number, height: number) {
       const right = row + (x + 1 < width ? x + 1 : x) * 4;
       const up = above + x * 4;
       const down = below + x * 4;
-      const sharpened = [0, 0, 0];
+      const clearer = [0, 0, 0];
       for (let channel = 0; channel < 3; channel += 1) {
         const center = source[index + channel];
         const blur = (source[up + channel] + source[down + channel] + source[left + channel] + source[right + channel]) / 4;
-        const clearer = center + (center - blur) * 0.5;
-        sharpened[channel] = (clearer - 116) * 1.16 + 124;
+        const detailed = center + (center - blur) * 0.65;
+        const lift = 10 * (1 - Math.abs(detailed - 128) / 128);
+        clearer[channel] = detailed + lift;
       }
-      const average = (sharpened[0] + sharpened[1] + sharpened[2]) / 3;
-      data[index] = clampByte(average + (sharpened[0] - average) * 1.12);
-      data[index + 1] = clampByte(average + (sharpened[1] - average) * 1.12);
-      data[index + 2] = clampByte(average + (sharpened[2] - average) * 1.12);
+      const average = (clearer[0] + clearer[1] + clearer[2]) / 3;
+      data[index] = clampByte(average + (clearer[0] - average) * 1.08);
+      data[index + 1] = clampByte(average + (clearer[1] - average) * 1.08);
+      data[index + 2] = clampByte(average + (clearer[2] - average) * 1.08);
     }
   }
 }
 
-export async function enhancePhoto(uri: string): Promise<EditedPhoto | null> {
+function sampleBilinear(image: Rgba, sx: number, sy: number, channel: number) {
+  const x0 = Math.floor(sx);
+  const y0 = Math.floor(sy);
+  const x1 = x0 + 1;
+  const y1 = y0 + 1;
+  const tx = sx - x0;
+  const ty = sy - y0;
+  const at = (x: number, y: number) => {
+    if (x < 0 || y < 0 || x >= image.width || y >= image.height) return 0;
+    return image.data[(y * image.width + x) * 4 + channel];
+  };
+  const top = at(x0, y0) * (1 - tx) + at(x1, y0) * tx;
+  const bottom = at(x0, y1) * (1 - tx) + at(x1, y1) * tx;
+  return top * (1 - ty) + bottom * ty;
+}
+
+function rotateTo(image: Rgba, degrees: number): Rgba {
+  const wrapped = ((degrees % 360) + 360) % 360;
+  const right = Math.round(wrapped / 90) * 90;
+  if (Math.abs(wrapped - right) < 0.4) {
+    const turns = ((Math.round(right / 90) % 4) + 4) % 4;
+    if (turns === 1) return rotate90(image);
+    if (turns === 2) return rotate180(image);
+    if (turns === 3) return rotate270(image);
+    return image;
+  }
+  const rad = (wrapped * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const boundW = Math.max(1, Math.ceil(Math.abs(image.width * cos) + Math.abs(image.height * sin)));
+  const boundH = Math.max(1, Math.ceil(Math.abs(image.width * sin) + Math.abs(image.height * cos)));
+  const data = new Uint8Array(boundW * boundH * 4);
+  const cx = (image.width - 1) / 2;
+  const cy = (image.height - 1) / 2;
+  const ocx = (boundW - 1) / 2;
+  const ocy = (boundH - 1) / 2;
+  for (let y = 0; y < boundH; y += 1) {
+    for (let x = 0; x < boundW; x += 1) {
+      const dx = x - ocx;
+      const dy = y - ocy;
+      const sx = cos * dx + sin * dy + cx;
+      const sy = -sin * dx + cos * dy + cy;
+      const dst = (y * boundW + x) * 4;
+      for (let channel = 0; channel < 4; channel += 1) data[dst + channel] = clampByte(sampleBilinear(image, sx, sy, channel));
+    }
+  }
+  return { data, width: boundW, height: boundH };
+}
+
+function cropNormalized(image: Rgba, crop: { x: number; y: number; w: number; h: number }): Rgba {
+  const left = Math.max(0, Math.min(image.width - 1, Math.floor(crop.x * image.width)));
+  const top = Math.max(0, Math.min(image.height - 1, Math.floor(crop.y * image.height)));
+  const width = Math.max(1, Math.min(image.width - left, Math.round(crop.w * image.width)));
+  const height = Math.max(1, Math.min(image.height - top, Math.round(crop.h * image.height)));
+  const data = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y += 1) {
+    const src = ((top + y) * image.width + left) * 4;
+    data.set(image.data.subarray(src, src + width * 4), y * width * 4);
+  }
+  return { data, width, height };
+}
+
+/** Rotate, crop, then enhance the original once. Used when the photo server cannot render. */
+export async function renderEditLocal(
+  uri: string,
+  edit: { rotation_deg: number; crop: { x: number; y: number; w: number; h: number }; enhance: boolean },
+): Promise<EditedPhoto | null> {
   try {
-    const image = await loadPixels(uri);
-    enhancePixels(image.data, image.width, image.height);
+    let image = fitPixels(await loadPixels(uri), 1600);
+    image = rotateTo(image, edit.rotation_deg);
+    image = cropNormalized(image, edit.crop);
+    if (edit.enhance) await enhancePreview(image, () => false);
     return await savePixels(image);
   } catch {
     return null;
+  }
+}
+
+export async function enhancePhoto(uri: string): Promise<EditedPhoto | null> {
+  const started = Date.now();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+  }, ENHANCE_TIMEOUT_MS);
+  try {
+    const bytes = await readJpegBytes(uri);
+    const orientation = jpegOrientation(bytes);
+    const image = fitPixels(await loadPixels(uri), 960);
+    logPhotoStage('enhance-preview', {
+      orientation,
+      width: image.width,
+      height: image.height,
+      enhance: true,
+      elapsed_ms: Date.now() - started,
+    });
+    await enhancePreview(image, () => timedOut || Date.now() - started > ENHANCE_TIMEOUT_MS);
+    if (timedOut || Date.now() - started > ENHANCE_TIMEOUT_MS) return null;
+    return await savePixels(image);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
 }

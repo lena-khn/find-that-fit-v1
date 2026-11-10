@@ -105,13 +105,29 @@ export async function signUpWithEmail(input: { name: string; email: string; pass
   });
   if (error) {
     const message = error.message.toLowerCase();
-    if (message.includes('already') || message.includes('registered')) return { ok: false as const, code: 'email-taken' as const };
+    const code = 'code' in error && typeof error.code === 'string' ? error.code : '';
+    const taken = code === 'user_already_exists' || message.includes('already') || message.includes('registered');
+    if (taken) {
+      const signedIn = await supabase.auth.signInWithPassword({ email, password: input.password });
+      if (!signedIn.error && signedIn.data.session) {
+        setSession(signedIn.data.session.user.id);
+        allowRemote();
+        await pullAccount();
+        const savedName = signedIn.data.user?.user_metadata?.username;
+        return {
+          ok: true as const,
+          username: typeof savedName === 'string' && savedName.length >= 3 ? savedName : username,
+          existing: true as const,
+        };
+      }
+      return { ok: false as const, code: 'email-taken' as const };
+    }
     return { ok: false as const, code: 'failed' as const };
   }
   if (!data.session) return { ok: false as const, code: 'confirm' as const };
   setSession(data.session.user.id);
   allowRemote();
-  return { ok: true as const, username };
+  return { ok: true as const, username, existing: false as const };
 }
 
 export async function signInWithEmail(email: string, password: string) {

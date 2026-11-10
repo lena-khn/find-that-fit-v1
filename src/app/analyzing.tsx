@@ -11,7 +11,9 @@ import { sf } from '@/constants/fonts';
 import { usePhoneFrame } from '@/hooks/use-phone-frame';
 import { goBack } from '@/lib/navigation';
 import { markSearched } from '@/lib/intro';
+import { detectClothing } from '@/lib/pipeline-service';
 import { kindForLook, recordSearch } from '@/lib/recent-searches';
+import { requestSearchLimit } from '@/lib/search-limit';
 import { getSearchPhoto, resolveSearchPhoto, useSearchPhoto } from '@/lib/search-photo';
 
 const ITEM_COUNT = 3;
@@ -22,17 +24,26 @@ const PHRASES = ['analyze.detect', 'analyze.search', 'analyze.rank'] as const;
 
 export default function AnalyzingScreen() {
   const { t } = useTranslation();
-  const { found, demo, look, photo } = useLocalSearchParams<{ found?: string; demo?: string; look?: string; photo?: string }>();
+  const { found, demo, look, photo, check } = useLocalSearchParams<{ found?: string; demo?: string; look?: string; photo?: string; check?: string }>();
   const missed = found === '0';
+  const checking = check === '1';
   const photoUri = useSearchPhoto() || resolveSearchPhoto(photo) || '';
   const { frameWidth: column, scale, height, insets } = usePhoneFrame();
   const s = (value: number) => value * scale;
   const [step, setStep] = useState(0);
   const [dots, setDots] = useState(1);
-  const title = step < PHRASES.length ? t('analyze.title') : t('analyze.found', { count: ITEM_COUNT });
+  const [attempt, setAttempt] = useState(0);
+  const [problem, setProblem] = useState(false);
+  const title = checking
+    ? problem
+      ? t('analyze.slow')
+      : t('analyze.waiting')
+    : step < PHRASES.length
+      ? t('analyze.title')
+      : t('analyze.found', { count: ITEM_COUNT });
 
   useEffect(() => {
-    if (demo === '1') return;
+    if (demo === '1' || checking) return;
     const lookName = typeof look === 'string' ? look.trim() : '';
     recordSearch({
       title: lookName || t('home.outfitSearch'),
@@ -41,9 +52,47 @@ export default function AnalyzingScreen() {
       photoUri: getSearchPhoto() || photoUri || undefined,
     });
     markSearched();
-  }, [demo, look, photo, missed, t, photoUri]);
+  }, [demo, look, photo, missed, checking, t, photoUri]);
 
   useEffect(() => {
+    if (checking) {
+      let stopped = false;
+      setProblem(false);
+      let gaveUp = false;
+      const timer = setTimeout(() => {
+        gaveUp = true;
+        if (!stopped) setProblem(true);
+      }, 15000);
+      void detectClothing(getSearchPhoto() || photoUri)
+        .then((result) => {
+          if (stopped || gaveUp) return;
+          clearTimeout(timer);
+          if (!result.ok) {
+            if (result.reason === 'limit') {
+              requestSearchLimit();
+              router.replace('/home');
+              return;
+            }
+            setProblem(true);
+            return;
+          }
+          if (result.status !== 'ok' || result.items.length === 0) {
+            router.replace({
+              pathname: '/nothing-detected',
+              params: { status: result.status === 'ok' ? 'no_item_detected' : result.status },
+            });
+            return;
+          }
+          router.replace('/detect');
+        })
+        .catch(() => {
+          if (!stopped) setProblem(true);
+        });
+      return () => {
+        stopped = true;
+        clearTimeout(timer);
+      };
+    }
     const timers = missed
       ? [
           setTimeout(() => setStep(1), STEP_MS),
@@ -61,7 +110,7 @@ export default function AnalyzingScreen() {
       timers.forEach(clearTimeout);
       clearInterval(ellipsis);
     };
-  }, [missed, photoUri]);
+  }, [checking, attempt, missed, photoUri, t]);
 
   const back = () => {
     goBack('/adjust-photo');
@@ -85,17 +134,28 @@ export default function AnalyzingScreen() {
           </Pressable>
         </View>
 
-        <View style={styles.center} pointerEvents="none">
+        <View style={styles.center} pointerEvents={problem ? 'box-none' : 'none'}>
           <AnalyzingMark width={s(108)} />
           <View style={{ marginTop: s(32), alignItems: 'center' }}>
             <Text
+              accessibilityRole="header"
+              accessibilityLiveRegion="polite"
               style={[
                 styles.title,
                 { fontSize: s(30), lineHeight: s(36), maxWidth: s(280) },
               ]}>
               {title}
             </Text>
-            {step < PHRASES.length ? (
+            {problem ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('states.tryAgain')}
+                onPress={() => setAttempt((value) => value + 1)}
+                style={({ pressed }) => [{ marginTop: s(18) }, pressed && { opacity: 0.85 }]}>
+                <Text style={[styles.subtitle, { fontSize: s(16), lineHeight: s(20) }]}>{t('states.tryAgain')}</Text>
+              </Pressable>
+            ) : null}
+            {!checking && step < PHRASES.length ? (
               <Text style={[styles.subtitle, { fontSize: s(12), lineHeight: s(16), marginTop: s(8) }]}>
                 {t(PHRASES[step])}
                 {'.'.repeat(dots)}

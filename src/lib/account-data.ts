@@ -1,4 +1,6 @@
 import { MATCHES } from '@/lib/matches';
+import { getShopProduct } from '@/lib/pipeline-session';
+import { matchKind } from '@/lib/pipeline';
 import type { Profile } from '@/lib/profile';
 import { applyRemoteProfile } from '@/lib/profile';
 import { replaceLibrary, type Collection } from '@/lib/collections';
@@ -57,6 +59,19 @@ async function userId() {
 }
 
 function productSnapshot(productId: string) {
+  const live = getShopProduct(productId);
+  if (live) {
+    return {
+      id: live.product_id,
+      name: live.title,
+      store: live.brand,
+      price: live.price,
+      currency: live.currency,
+      kind: matchKind(live.match_type),
+      preOwned: live.condition === 'preowned',
+      image: live.image_urls[0],
+    };
+  }
   const item = MATCHES.find((match) => match.id === productId);
   if (!item) return { id: productId };
   return {

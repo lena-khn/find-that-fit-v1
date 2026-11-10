@@ -427,6 +427,10 @@ const ISO_CODES: Record<string, string> = Object.fromEntries(
     }),
 );
 
+export function countryIso(name: string) {
+  return ISO_CODES[name] ?? '';
+}
+
 export function localizedCountryName(name: string, language: string) {
   const iso = ISO_CODES[name];
   if (!iso || typeof Intl === 'undefined' || typeof Intl.DisplayNames !== 'function') return name;

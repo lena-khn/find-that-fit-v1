@@ -42,3 +42,6 @@ example
 # generated native folders
 /ios
 /android
+
+# photo renderer originals and signed-file cache
+server/data/

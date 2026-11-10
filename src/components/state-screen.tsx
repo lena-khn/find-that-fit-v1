@@ -130,7 +130,12 @@ export function StateScreen({
           paddingBottom: s(8),
         }}>
         <View style={{ alignItems: 'center' }}>{mark}</View>
-        <Text style={[styles.title, { fontSize: s(26), lineHeight: s(32), marginTop: s(22), marginHorizontal: s(28) }]}>{title}</Text>
+        <Text
+          accessibilityRole="header"
+          accessibilityLiveRegion="polite"
+          style={[styles.title, { fontSize: s(26), lineHeight: s(32), marginTop: s(22), marginHorizontal: s(28) }]}>
+          {title}
+        </Text>
         <Text style={[styles.body, { fontSize: s(14), lineHeight: s(20), marginTop: s(10), marginHorizontal: s(36) }]}>{body}</Text>
         {rows ? (
           <View style={{ marginTop: s(22), gap: s(10) }}>

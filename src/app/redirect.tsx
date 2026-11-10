@@ -63,7 +63,8 @@ export default function RedirectScreen() {
   useEffect(() => {
     let alive = true;
     const timer = setTimeout(() => {
-      void WebBrowser.openBrowserAsync(BLANK_PAGE)
+      const destination = offer?.url && offer.url.startsWith('https://') ? offer.url : BLANK_PAGE;
+      void WebBrowser.openBrowserAsync(destination)
         .catch(() => undefined)
         .finally(() => {
           if (alive) leave();

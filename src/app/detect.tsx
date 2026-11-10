@@ -1,7 +1,7 @@
 import { Image } from '@/components/sharp-image';
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import { HomeTabBar } from '@/components/home/tab-bar';
@@ -9,6 +9,9 @@ import { palette } from '@/constants/colors';
 import { sf } from '@/constants/fonts';
 import { usePhoneFrame } from '@/hooks/use-phone-frame';
 import { goBack, returnTo } from '@/lib/navigation';
+import { garmentKind, outfitParts, type PartName } from '@/lib/outfit-parts';
+import { setSelectedItem, useDetections } from '@/lib/pipeline-session';
+import type { ClothingItem } from '@/lib/pipeline';
 import { CONTENT_GAP, pinnedBottom } from '@/lib/screen-gap';
 import { useSearchPhoto } from '@/lib/search-photo';
 
@@ -22,19 +25,32 @@ const ITEMS = [
   { id: 'ribbed-top', name: 'ribbed top', label: 'analyze.ribbed' },
 ] as const;
 
-type ItemId = (typeof ITEMS)[number]['id'];
+type CardItem = { id: string; label: string; name: string; source: ClothingItem | null };
 
 export default function DetectScreen() {
   const { t } = useTranslation();
   const photoUri = useSearchPhoto() ?? '';
+  const detected = useDetections();
+  const cards: CardItem[] = detected.length
+    ? detected.slice(0, 3).map((item) => ({ id: item.id, label: item.label, name: item.label, source: item }))
+    : ITEMS.map((item) => ({ id: item.id, label: item.label, name: item.name, source: null }));
   const { frameWidth: column, scale, insets } = usePhoneFrame();
   const s = (value: number) => value * scale;
-  const [selectedId, setSelectedId] = useState<ItemId | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [partName, setPartName] = useState<PartName>('whole');
   const [photoHeight, setPhotoHeight] = useState(0);
-  const selected = ITEMS.find((item) => item.id === selectedId) ?? null;
-  const count: number = ITEMS.length;
+  const selected = cards.find((item) => item.id === selectedId) ?? null;
+  const detectedBox = selected?.source?.bbox;
+  const kind = selected?.source ? (detectedBox ? garmentKind(selected.source.label) : null) : selected ? 'top' : null;
+  const box = detectedBox ?? { x: selected?.source ? 0 : 0.18, y: selected?.source ? 0 : 0.1, w: selected?.source ? 1 : 0.64, h: selected?.source ? 1 : 0.76 };
+  const parts = selected ? outfitParts(selected.id, kind, box) : [];
+  const part = parts.find((item) => item.part === partName) ?? parts[0] ?? null;
+  const garmentLabel = selected ? labelFor(selected.label, t) : '';
+  const partLabel = part && part.part !== 'whole' ? t(`parts.${part.part}`) : '';
+  const chosenLabel = partLabel ? `${garmentLabel} ${partLabel}` : garmentLabel;
+  const count = cards.length;
   const title = count === 1 ? t('analyze.itemFound') : t('analyze.itemsFound', { count });
-  const cta = selected ? t('analyze.findFor', { item: t(selected.label) }) : t('analyze.selectItem');
+  const cta = selected ? t('analyze.findFor', { item: chosenLabel }) : t('analyze.selectItem');
   const tabBottom = pinnedBottom(scale, insets.bottom);
   const footer = s(CONTENT_GAP) + s(61) + tabBottom;
 
@@ -43,8 +59,20 @@ export default function DetectScreen() {
   };
 
   const findMatches = () => {
-    if (!selected) return;
-    router.push({ pathname: '/finding-matches', params: { item: selected.id, name: selected.name } });
+    if (!selected || !part) return;
+    const searchId = part.id;
+    const rawLabel = selected.source?.label || selected.name;
+    setSelectedItem({
+      id: searchId,
+      label: part.part === 'whole' ? rawLabel : `${rawLabel} ${part.part}`,
+      confidence: selected.source?.confidence ?? 1,
+      bbox: selected.source?.bbox ? part.bbox : undefined,
+      image: selected.source?.image,
+      attributes: selected.source?.attributes,
+      embedding: part.part === 'whole' ? selected.source?.embedding : undefined,
+      part: part.part,
+    });
+    router.push({ pathname: '/finding-matches', params: { item: searchId, name: chosenLabel } });
   };
 
   return (
@@ -78,24 +106,60 @@ export default function DetectScreen() {
           ) : null}
           <View style={{ flex: 1, alignItems: 'flex-end', justifyContent: 'center', paddingRight: s(19), paddingVertical: s(12) }}>
             <View style={{ gap: s(16) }}>
-              {ITEMS.map((item) => {
+              {cards.map((item) => {
                 const gap = s(16);
-                const available = photoHeight - s(51) - s(18) - s(23) - s(11) - s(24);
-                const size = photoHeight > 0 ? Math.max(s(56), Math.min(s(91), (available - gap * 2) / 3)) : s(91);
+                const partRow = selected && parts.length > 1 ? s(44) : 0;
+                const available = photoHeight - s(51) - s(18) - s(23) - s(11) - s(24) - partRow;
+                const slots = Math.max(cards.length, 1);
+                const size = photoHeight > 0 ? Math.max(s(56), Math.min(s(91), (available - gap * (slots - 1)) / slots)) : s(91);
                 return (
                   <ItemCard
                     key={item.id}
-                    name={t(item.label)}
+                    name={labelFor(item.label, t)}
                     size={size}
                     radius={s(8)}
                     selected={item.id === selectedId}
-                    onPress={() => setSelectedId(item.id)}
+                    onPress={() => {
+                      setSelectedId(item.id);
+                      setPartName('whole');
+                    }}
                   />
                 );
               })}
             </View>
           </View>
 
+          {selected && parts.length > 1 ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ gap: s(8), paddingHorizontal: s(16), paddingBottom: s(12) }}>
+              {parts.map((item) => {
+                const active = item.part === (part?.part ?? 'whole');
+                const name = item.part === 'whole' ? t('parts.whole') : t(`parts.${item.part}`);
+                return (
+                  <Pressable
+                    key={item.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={name}
+                    accessibilityState={{ selected: active }}
+                    onPress={() => setPartName(item.part)}
+                    style={{
+                      height: s(32),
+                      paddingHorizontal: s(12),
+                      borderRadius: s(16),
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      backgroundColor: active ? palette.text : palette.white,
+                      borderWidth: active ? 0 : 1,
+                      borderColor: 'rgba(18,18,18,0.18)',
+                    }}>
+                    <Text style={{ fontFamily: sf.medium, fontSize: s(12), color: active ? palette.white : palette.text }}>{name}</Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          ) : null}
           <View style={{ paddingHorizontal: s(40), paddingBottom: s(23), alignItems: 'center', gap: s(11) }}>
             <Pressable
               accessibilityRole="button"
@@ -121,6 +185,16 @@ export default function DetectScreen() {
       </View>
     </View>
   );
+}
+
+function labelFor(label: string, t: (key: string) => string) {
+  if (label.startsWith('analyze.') || label.startsWith('fashion.')) {
+    const text = t(label);
+    return text === label ? label : text;
+  }
+  const key = `fashion.${label}`;
+  const text = t(key);
+  return text === key ? label : text;
 }
 
 function ItemCard({

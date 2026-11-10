@@ -1,5 +1,5 @@
 export type MatchKind = 'exact' | 'close' | 'similar' | 'dupe';
-export type MatchTab = 'all' | 'exact' | 'similar' | 'dupe';
+export type MatchTab = 'all' | 'exact' | 'similar' | 'dupe' | 'preowned';
 export type SortId = 'best' | 'low' | 'high' | 'newest';
 export type PriceChip = 'any' | 'under50' | 'mid' | 'custom';
 export type Condition = 'new' | 'preOwned';
@@ -31,6 +31,8 @@ export type MatchItem = {
   preOwned?: boolean;
   saved?: boolean;
   rank: number;
+  imageUrl?: string;
+  currency?: string;
 };
 
 export const MATCH_TABS: { id: MatchTab; label: string }[] = [
@@ -38,6 +40,7 @@ export const MATCH_TABS: { id: MatchTab; label: string }[] = [
   { id: 'exact', label: 'Exact' },
   { id: 'similar', label: 'Similar' },
   { id: 'dupe', label: 'Dupes' },
+  { id: 'preowned', label: 'Pre-owned' },
 ];
 
 export const PRICE_FLOOR = 0;
@@ -116,7 +119,8 @@ export function isResale(item: MatchItem) {
 export function inTab(item: MatchItem, tab: MatchTab) {
   if (tab === 'all') return true;
   if (tab === 'exact') return item.kind === 'exact';
-  if (tab === 'similar') return item.kind === 'similar' || item.kind === 'close';
+  if (tab === 'similar') return (item.kind === 'similar' || item.kind === 'close') && !item.preOwned;
+  if (tab === 'preowned') return Boolean(item.preOwned);
   return item.kind === 'dupe';
 }
 
@@ -177,6 +181,16 @@ export function formatPrice(price: number) {
   return Number.isInteger(price) ? `$${price}` : `$${price.toFixed(2)}`;
 }
 
+export function formatMoney(price: number, currency: string) {
+  const code = currency.trim().toUpperCase();
+  try {
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency: code, maximumFractionDigits: 2 }).format(price);
+  } catch {
+    return formatPrice(price);
+  }
+}
+
 export function priceLine(item: MatchItem) {
+  if (item.currency) return formatMoney(item.price, item.currency);
   return formatPrice(item.price);
 }

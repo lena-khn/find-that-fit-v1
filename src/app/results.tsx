@@ -22,8 +22,8 @@ import { nextTour, skipTour, useIntro } from '@/lib/intro';
 import { unsaveItem } from '@/lib/collections';
 import {
   DEFAULT_FILTERS,
-  MATCH_TABS,
   MATCHES,
+  MATCH_TABS,
   SECTIONS,
   filterCount,
   formatPrice,
@@ -36,6 +36,7 @@ import {
   type SortId,
 } from '@/lib/matches';
 import { productDetail } from '@/lib/product-detail';
+import { getShopProduct, usePipelineMatches } from '@/lib/pipeline-session';
 import { useProfile } from '@/lib/profile';
 import { useSavedMap } from '@/lib/saved-matches';
 
@@ -50,6 +51,7 @@ const TAB_KEY = {
   exact: 'matches.exact',
   similar: 'matches.similar',
   dupe: 'matches.dupes',
+  preowned: 'common.preOwned',
 } as const;
 
 const SECTION_KEY = {
@@ -102,7 +104,7 @@ export default function ResultsScreen() {
   const { tab: tabParam } = useLocalSearchParams<{ tab?: string }>();
   const [tab, setTab] = useState<MatchTab>('all');
   useEffect(() => {
-    if (tabParam === 'all' || tabParam === 'exact' || tabParam === 'similar' || tabParam === 'dupe') setTab(tabParam);
+    if (tabParam === 'all' || tabParam === 'exact' || tabParam === 'similar' || tabParam === 'dupe' || tabParam === 'preowned') setTab(tabParam);
   }, [tabParam]);
   const saved = useSavedMap();
   const [sort, setSort] = useState<SortId>('best');
@@ -115,13 +117,16 @@ export default function ResultsScreen() {
   const sortLabel = t(SORT_CHIP[sort]);
   const preOwnedOnly = filters.conditions.length === 1 && filters.conditions[0] === 'preOwned';
 
-  const narrowed = useMemo(() => MATCHES.filter((item) => itemMatches(item, filters)), [filters]);
+  const liveMatches = usePipelineMatches();
+  const pool = liveMatches.length > 0 ? liveMatches : MATCHES;
+  const narrowed = useMemo(() => pool.filter((item) => itemMatches(item, filters)), [pool, filters]);
   const counts = useMemo(() => {
     return {
       all: narrowed.length,
       exact: narrowed.filter((item) => inTab(item, 'exact')).length,
       similar: narrowed.filter((item) => inTab(item, 'similar')).length,
       dupe: narrowed.filter((item) => inTab(item, 'dupe')).length,
+      preowned: narrowed.filter((item) => inTab(item, 'preowned')).length,
     };
   }, [narrowed]);
   const visible = useMemo(
@@ -390,6 +395,7 @@ function ProductCard({
     <View style={[{ width, borderRadius: s(30), backgroundColor: palette.white }, cardShadow]}>
       <View pointerEvents="none" style={{ borderRadius: s(30), overflow: 'hidden', padding: s(6.5), paddingBottom: s(12) }}>
         <View style={{ height: s(132), borderRadius: s(22), backgroundColor: PHOTO, overflow: 'hidden' }}>
+          {item.imageUrl ? <Image source={{ uri: item.imageUrl }} contentFit="cover" style={StyleSheet.absoluteFill} /> : null}
           <MatchPill kind={item.kind} height={badgeHeight} style={{ position: 'absolute', top: s(8), left: s(8) }} />
           {item.preOwned ? (
             <MatchPill kind="preOwned" height={s(20)} style={{ position: 'absolute', top: s(32), left: s(8) }} />
@@ -432,10 +438,18 @@ function bestPriced(items: MatchItem[]) {
 function BestPriceBanner({ scale, productId }: { scale: number; productId: string }) {
   const { t } = useTranslation();
   const s = (value: number) => value * scale;
+  const live = getShopProduct(productId);
+  const offers = live ? productDetail(productId).offers : [];
+  const lowest = offers[0];
+  const next = offers[1];
+  const price = lowest ? formatPrice(lowest.price) : formatPrice(148);
+  const store = lowest?.store ?? 'Vela';
+  const otherPrice = next ? formatPrice(next.price) : formatPrice(171);
+  const otherStore = next?.store ?? 'Maisen Arlo';
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={t('matches.bestPriceAt', { store: 'Vela' })}
+      accessibilityLabel={t('matches.bestPriceAt', { store })}
       onPress={() => router.push({ pathname: '/product', params: { id: productId } })}
       style={({ pressed }) => [
         styles.banner,
@@ -445,10 +459,10 @@ function BestPriceBanner({ scale, productId }: { scale: number; productId: strin
       <Image source={require('@/assets/images/matches/tag.png')} contentFit="contain" style={{ width: s(28), height: s(28) }} />
       <View style={{ flex: 1, marginLeft: s(10) }}>
         <Text style={[styles.bannerTitle, { fontSize: s(13), lineHeight: s(17) }]}>
-          {t('matches.bestPrice', { price: formatPrice(148), store: 'Vela' })}
+          {t('matches.bestPrice', { price, store })}
         </Text>
         <Text style={[styles.bannerSub, { fontSize: s(12), lineHeight: s(16), marginTop: s(2) }]}>
-          {t('matches.sameTop', { price: formatPrice(171), store: 'Maisen Arlo' })}
+          {t('matches.sameTop', { price: otherPrice, store: otherStore })}
         </Text>
       </View>
       <ChevronIcon height={s(14)} color={palette.text} />

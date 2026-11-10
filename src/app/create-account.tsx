@@ -15,7 +15,8 @@ import { signUpWithEmail } from '@/lib/auth';
 import { clearLibrary } from '@/lib/collections';
 import { clearHistoryItems } from '@/lib/history-items';
 import { clearNotices } from '@/lib/inbox';
-import { startNewAccount } from '@/lib/intro';
+import { settleAccount, startNewAccount } from '@/lib/intro';
+import { enterMainApp } from '@/lib/navigation';
 import { getProfile, saveProfile } from '@/lib/profile';
 import { clearRecentSearches } from '@/lib/recent-searches';
 import { resetFreeQuota } from '@/lib/search-quota';
@@ -84,37 +85,44 @@ export default function CreateAccountScreen() {
       return;
     }
     setSubmitting(true);
-    const result = await signUpWithEmail({ name: accountName, email, password });
-    if (!result.ok) {
+    try {
+      const result = await signUpWithEmail({ name: accountName, email, password });
+      if (!result.ok) {
+        setAuthError(
+          result.code === 'email-taken'
+            ? t('auth.emailTaken')
+            : result.code === 'confirm'
+              ? t('auth.confirmEmail')
+              : t('auth.couldNotContinue'),
+        );
+        return;
+      }
+      if (result.existing) {
+        settleAccount();
+        enterMainApp();
+        return;
+      }
+      void saveAccountName(accountName);
+      clearRecentSearches();
+      clearLibrary();
+      clearHistoryItems();
+      clearNotices();
+      resetFreeQuota();
+      saveProfile({
+        ...getProfile(),
+        name: accountName,
+        username: result.username,
+        email: email.trim(),
+        plan: 'Free',
+        photoUri: null,
+      });
+      await pushProfile(getProfile());
+      await pullAccount();
+      startNewAccount();
+      router.push({ pathname: '/first-time-offer', params: { name: accountName } });
+    } finally {
       setSubmitting(false);
-      setAuthError(
-        result.code === 'email-taken'
-          ? t('auth.emailTaken')
-          : result.code === 'confirm'
-            ? t('auth.confirmEmail')
-            : t('auth.couldNotContinue'),
-      );
-      return;
     }
-    void saveAccountName(accountName);
-    clearRecentSearches();
-    clearLibrary();
-    clearHistoryItems();
-    clearNotices();
-    resetFreeQuota();
-    saveProfile({
-      ...getProfile(),
-      name: accountName,
-      username: result.username,
-      email: email.trim(),
-      plan: 'Free',
-      photoUri: null,
-    });
-    await pushProfile(getProfile());
-    await pullAccount();
-    startNewAccount();
-    setSubmitting(false);
-    router.push({ pathname: '/first-time-offer', params: { name: accountName } });
   };
 
   return (

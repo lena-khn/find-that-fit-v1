@@ -1,5 +1,6 @@
 import { Image } from '@/components/sharp-image';
 import { CameraView, useCameraPermissions, type CameraType } from 'expo-camera';
+import { File } from 'expo-file-system';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -7,10 +8,13 @@ import { Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-nati
 import { palette } from '@/constants/colors';
 import { sf } from '@/constants/fonts';
 import { usePhoneFrame } from '@/hooks/use-phone-frame';
+import { stableItems, type FashionItem } from '@/lib/fashion-track';
 import { androidPillText } from '@/lib/pill-text';
 import { pinnedBottom } from '@/lib/screen-gap';
 import { goBack } from '@/lib/navigation';
-import { adoptSearchPhoto, openAdjustPhoto, presentPhotoLibrary } from '@/lib/search-photo';
+import { detectFashionPhoto, photoApiConfigured } from '@/lib/photo-api';
+import { logPhotoStage } from '@/lib/photo-edit';
+import { adoptSearchPhoto, openAdjustPhoto, pickDevicePhoto } from '@/lib/search-photo';
 
 const PREVIEW = '#1C1C1C';
 const GOLD = '#FFBB00';
@@ -24,7 +28,15 @@ export default function ScanScreen() {
   const [facing, setFacing] = useState<CameraType>('back');
   const [ready, setReady] = useState(false);
   const [taking, setTaking] = useState(false);
+  const [pills, setPills] = useState<FashionItem[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [still, setStill] = useState<string | null>(null);
+  const held = useRef<{ uri: string; base64: string | null } | null>(null);
+  const frames = useRef<FashionItem[][]>([]);
+  const sampling = useRef(false);
   const asked = useRef(false);
+  const captureLock = useRef(false);
+  const [pictureSize, setPictureSize] = useState<string | undefined>(undefined);
   const topChrome = Math.max(s(30), insets.top + s(8)) + s(40);
   const actionBottom = pinnedBottom(scale, insets.bottom);
   const bottomChrome = actionBottom + s(50) + s(20);
@@ -45,6 +57,39 @@ export default function ScanScreen() {
     void requestPermission();
   }, [permission, requestPermission]);
 
+  useEffect(() => {
+    if (!granted || !ready || still || !photoApiConfigured()) return;
+    let stopped = false;
+    const timer = setInterval(() => {
+      void sampleFrame();
+    }, 1200);
+    const sampleFrame = async () => {
+      if (stopped || sampling.current || taking || captureLock.current || !camera.current) return;
+      sampling.current = true;
+      let uri = '';
+      try {
+        const picture = await camera.current.takePictureAsync({ quality: 0.4 });
+        uri = picture?.uri ?? '';
+        if (!uri || stopped) return;
+        const detected = await detectFashionPhoto(uri);
+        if (stopped) return;
+        frames.current = [...frames.current, detected.items].slice(-5);
+        const stable = stableItems(frames.current);
+        setPills(stable);
+        if (stable.length > 0) setNotice(null);
+      } catch {
+        // A failed live frame never becomes a pill and is not stored.
+      } finally {
+        if (uri) discardFrame(uri);
+        sampling.current = false;
+      }
+    };
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [granted, ready, still, taking]);
+
   const close = () => {
     goBack('/home');
   };
@@ -60,26 +105,116 @@ export default function ScanScreen() {
   const switchCamera = () => {
     if (!granted || taking) return;
     setReady(false);
+    setStill(null);
+    setPills([]);
+    frames.current = [];
     setFacing((current) => (current === 'back' ? 'front' : 'back'));
   };
 
+  const openHeldPhoto = () => {
+    held.current = null;
+    setStill(null);
+    setPills([]);
+    frames.current = [];
+    openAdjustPhoto();
+  };
+
+  const reviewPhoto = async (uri: string, base64: string | null) => {
+    const saved = await adoptSearchPhoto(uri, base64);
+    if (!saved) {
+      setNotice(t('scan.captureFailed'));
+      return;
+    }
+    if (uri.startsWith('file') && uri !== saved) discardFrame(uri);
+    if (!photoApiConfigured()) {
+      openHeldPhoto();
+      return;
+    }
+    try {
+      const detected = await detectFashionPhoto(saved);
+      if (detected.items.length > 0) {
+        held.current = { uri: saved, base64: null };
+        frames.current = [];
+        setNotice(null);
+        setPills(detected.items);
+        setStill(saved);
+        return;
+      }
+    } catch {
+      logPhotoStage('capture-detect', { status: 'unavailable', uri: saved });
+    }
+    setPills([]);
+    openHeldPhoto();
+  };
+
   const chooseFromLibrary = () => {
-    void presentPhotoLibrary();
+    void (async () => {
+      const picked = await pickDevicePhoto();
+      if (!picked) return;
+      await reviewPhoto(picked.uri, picked.base64);
+    })();
   };
 
   const capture = async () => {
+    if (still) {
+      openHeldPhoto();
+      return;
+    }
     if (!camera.current || !ready || taking) return;
+    captureLock.current = true;
     setTaking(true);
+    setNotice(t('scan.preparing'));
     try {
-      const picture = await camera.current.takePictureAsync({ quality: 0.7, base64: true });
-      if (!picture?.uri && !picture?.base64) return;
-      await adoptSearchPhoto(picture?.uri ?? '', picture?.base64);
-      openAdjustPhoto();
+      const started = Date.now();
+      while (sampling.current && Date.now() - started < 800) {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      }
+      if (Platform.OS === 'web') await raiseWebCameraResolution();
+      const picture = await camera.current.takePictureAsync({
+        quality: 1,
+        base64: false,
+        exif: true,
+        skipProcessing: false,
+        imageType: 'jpg',
+        isImageMirror: false,
+      });
+      const exif = picture?.exif as { Orientation?: number } | undefined;
+      logPhotoStage('capture', {
+        width: picture?.width ?? 0,
+        height: picture?.height ?? 0,
+        orientation: exif?.Orientation ?? 'processed',
+        rotation_deg: 0,
+        flip_h: false,
+        enhance: false,
+        facing,
+        pictureSize: pictureSize ?? 'preview',
+      });
+      if (!picture?.uri && !picture?.base64) {
+        setNotice(t('scan.captureFailed'));
+        return;
+      }
+      await reviewPhoto(picture?.uri ?? '', picture?.base64 ?? null);
     } catch {
-      // The preview stays up so the shutter can be tried again.
+      setNotice(t('scan.captureFailed'));
     } finally {
+      captureLock.current = false;
       setTaking(false);
     }
+  };
+
+  const onCameraReady = () => {
+    setReady(true);
+    void (async () => {
+      try {
+        const sizes = await camera.current?.getAvailablePictureSizesAsync();
+        const best = largestPictureSize(sizes);
+        logPhotoStage('camera-ready', { pictureSizes: sizes ?? [], selected: best ?? 'default', facing });
+        if (best && best !== pictureSize) setPictureSize(best);
+        if (Platform.OS === 'web') await raiseWebCameraResolution();
+      } catch {
+        logPhotoStage('camera-ready', { pictureSizes: [], selected: 'default', facing });
+      }
+    })();
   };
 
   return (
@@ -89,11 +224,28 @@ export default function ScanScreen() {
           <CameraView
             ref={camera}
             facing={facing}
+            mirror={false}
             mode="picture"
+            pictureSize={pictureSize}
             style={StyleSheet.absoluteFill}
-            onCameraReady={() => setReady(true)}
+            onCameraReady={onCameraReady}
           />
         ) : null}
+        {still ? <Image source={{ uri: still }} contentFit="cover" style={StyleSheet.absoluteFill} /> : null}
+        <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+          {pills.map((item) => (
+            <View
+              key={item.id}
+              style={{ position: 'absolute', top: `${item.box.y * 100}%`, left: `${item.box.x * 100}%` }}>
+              <View style={[styles.pill, { height: s(28), borderRadius: s(14), paddingHorizontal: s(12), borderWidth: 0.5 }]}>
+                <View style={{ width: s(7), height: s(7), borderRadius: s(4), backgroundColor: GOLD, marginRight: s(6) }} />
+                <Text style={[styles.pillLabel, { fontSize: s(13) }, Platform.OS === 'android' ? androidPillText : { lineHeight: s(16) }]}>
+                  {t(`fashion.${item.category}` as 'fashion.skirt')}
+                </Text>
+              </View>
+            </View>
+          ))}
+        </View>
         <View
           style={{
             position: 'absolute',
@@ -129,30 +281,17 @@ export default function ScanScreen() {
           {granted ? (
             <View style={{ width: frameW, height: frameH }}>
               <Brackets scale={scale} frameW={frameW} frameH={frameH} />
-              <View pointerEvents="none" style={[styles.pillWrap, { bottom: Math.min(s(78), Math.max(s(12), frameH * 0.12)) }]}>
-                <View
-                  style={[
-                    styles.pill,
-                    { height: s(28), borderRadius: s(14), paddingHorizontal: s(12), borderWidth: 0.5 },
-                  ]}>
-                  <View
-                    style={{
-                      width: s(7),
-                      height: s(7),
-                      borderRadius: s(4),
-                      backgroundColor: GOLD,
-                      marginRight: s(6),
-                    }}
-                  />
-                  <Text style={[styles.pillLabel, { fontSize: s(13) }, Platform.OS === 'android' ? androidPillText : { lineHeight: s(16) }]}>
-                    {t('scan.detected')}
-                  </Text>
+              {pills.length === 0 ? (
+                <View pointerEvents="none" style={[styles.hintWrap, { bottom: Math.min(s(78), Math.max(s(12), frameH * 0.12)), paddingHorizontal: s(18) }]}>
+                  <Text style={[styles.hint, { fontSize: s(13), lineHeight: s(18) }]}>{notice ?? t('scan.pointHint')}</Text>
                 </View>
-              </View>
+              ) : null}
             </View>
           ) : (
             <View style={{ width: frameW, alignItems: 'center', paddingHorizontal: s(24) }}>
-              <Text style={[styles.permissionBody, { fontSize: s(15), lineHeight: s(20) }]}>{t('permissions.cameraBody')}</Text>
+              <Text style={[styles.permissionBody, { fontSize: s(15), lineHeight: s(20) }]}>
+                {permission ? t('scan.cameraOff') : t('permissions.cameraBody')}
+              </Text>
               <Pressable
                 accessibilityRole="button"
                 onPress={allowCamera}
@@ -224,12 +363,58 @@ export default function ScanScreen() {
                 style={{ width: s(Platform.OS === 'android' ? 20 : 16), height: s(Platform.OS === 'android' ? 20 : 16) }}
               />
             </View>
-            <Text style={[styles.actionLabel, { fontSize: s(16) }]}>{t('scan.click')}</Text>
+            <Text style={[styles.actionLabel, { fontSize: s(16) }]}>{still ? t('scan.continue') : t('scan.click')}</Text>
           </Pressable>
         </View>
       </View>
     </View>
   );
+}
+
+function largestPictureSize(sizes: string[] | undefined) {
+  if (!sizes?.length) return undefined;
+  let best = sizes[0];
+  let area = 0;
+  for (const size of sizes) {
+    const match = /(\d+)\s*[x×]\s*(\d+)/i.exec(size);
+    const pixels = match ? Number(match[1]) * Number(match[2]) : 0;
+    if (pixels >= area) {
+      area = pixels;
+      best = size;
+    }
+  }
+  return best;
+}
+
+async function raiseWebCameraResolution() {
+  if (typeof document === 'undefined') return;
+  const video = document.querySelector('video');
+  const stream = video && 'srcObject' in video ? (video.srcObject as MediaStream | null) : null;
+  const track = stream?.getVideoTracks?.()[0];
+  if (!track || typeof track.applyConstraints !== 'function') return;
+  const caps = typeof track.getCapabilities === 'function' ? track.getCapabilities() : undefined;
+  const maxWidth = Math.min(2048, caps?.width?.max ?? 1920);
+  const maxHeight = Math.min(2048, caps?.height?.max ?? 1080);
+  try {
+    await track.applyConstraints({
+      width: { ideal: maxWidth },
+      height: { ideal: maxHeight },
+    });
+    const settings = track.getSettings();
+    logPhotoStage('web-camera', { width: settings.width ?? 0, height: settings.height ?? 0, orientation: 'video-track' });
+  } catch {
+    logPhotoStage('web-camera', { width: 0, height: 0, orientation: 'constraint-rejected' });
+  }
+}
+
+function discardFrame(uri: string) {
+  if (!uri.startsWith('file')) return;
+  try {
+    const file = new File(uri) as File & { exists?: boolean; delete?: () => void };
+    if (file.exists !== false) file.delete?.();
+  } catch {
+    // Live frames are dropped even when the cache file is already gone.
+  }
 }
 
 function Brackets({ scale, frameW, frameH }: { scale: number; frameW: number; frameH: number }) {
@@ -275,6 +460,18 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     alignItems: 'center',
+  },
+  hintWrap: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+  },
+  hint: {
+    textAlign: 'center',
+    fontFamily: sf.medium,
+    color: 'rgba(255,255,255,0.82)',
+    fontWeight: '400',
   },
   pill: {
     flexDirection: 'row',

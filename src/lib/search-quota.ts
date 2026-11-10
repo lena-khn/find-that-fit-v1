@@ -75,6 +75,20 @@ export function takeSearch(plan: string) {
   return true;
 }
 
+export function noteSuccessfulSearch(plan: string) {
+  if (plan !== 'Free') return;
+  const current = snapshot();
+  quota = { day: current.day, used: current.used + 1 };
+  emit();
+  void persist();
+}
+
+export function applyRemoteUsage(used: number) {
+  quota = { day: today(), used: Math.max(0, used) };
+  emit();
+  void persist();
+}
+
 export function resetFreeQuota() {
   quota = { day: today(), used: START_USED };
   emit();
